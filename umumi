@@ -1,0 +1,66 @@
+import pandas as pd, numpy as np, matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error as MAE, r2_score
+from sklearn.model_selection import train_test_split
+ham = pd.read_csv("qrup2_sifarisler.csv")  # orijinal fayl, dəyişdirilmir
+for x in (ham.shape, ham.dtypes, ham.isna().sum(), ham.duplicated().sum(), ham["status"].unique(), ham[(ham["qiymet"] <= 0) | (ham["catdirilma_gun"] < 0)]): print(x, end="\n\n")
+print(ham.describe().round(2))
+d = ham.copy()  # orijinal 'ham' toxunulmaz qalır
+d["status"] = d["status"].str.strip().str.capitalize()  # 'çatdırıldı', 'Çatdırıldı ' -> 'Çatdırıldı'
+d[["seher", "mehsul"]] = d[["seher", "mehsul"]].apply(lambda s: s.str.strip())
+d = d.drop_duplicates().dropna(subset=["catdirilma_gun"])
+d = d[(d["catdirilma_gun"] >= 0) & (d["qiymet"] > 0)].reset_index(drop=True)
+d.to_csv("qrup2_temiz.csv", index=False, encoding="utf-8-sig")  # təmiz nəticə ayrıca fayla
+sil = ", ".join(f"{v} {k}" for k, v in {"təkrar": ham.duplicated().sum(), "boş müddət": ham["catdirilma_gun"].isna().sum(), "mənfi müddət": (ham["catdirilma_gun"] < 0).sum(), "sıfır qiymət": (ham["qiymet"] <= 0).sum()}.items())
+print(len(ham), "->", len(d), "| silinənlər:", sil, "|", d["status"].unique())
+d["gelir"] = d["say"] * d["qiymet"]  # (a)
+gelir = d[d["status"] == "Çatdırıldı"].groupby("seher")["gelir"].sum().sort_values(ascending=False)
+st = d["status"].value_counts().to_frame("Say").assign(Faiz=lambda t: (100 * t["Say"] / len(d)).round(1))  # (b)
+def catdirilma_sinfi(gun):  # (c)
+    return "Sürətli" if gun <= 2 else "Normal" if gun <= 4 else "Gecikmiş"
+d["catdirilma_sinfi"] = d["catdirilma_gun"].apply(catdirilma_sinfi)
+rows = []  # (d) for dövrü ilə hər şəhər üçün
+for sh in sorted(d["seher"].unique()):
+    a = d[d["seher"] == sh]
+    rows.append([sh, len(a), round(a["catdirilma_gun"].mean(), 2), (a["catdirilma_sinfi"] == "Gecikmiş").sum(), round(a["mesafe_km"].mean(), 1)])
+cat = pd.DataFrame(rows, columns=["Şəhər", "Sifariş sayı", "Orta müddət (gün)", "Gecikmiş sayı", "Orta məsafə (km)"]).sort_values("Orta müddət (gün)")
+gec = ", ".join(f"{a} ({b})" for a, b in zip(cat["Şəhər"], cat["Gecikmiş sayı"]) if b)
+qay = d[d["status"] == "Qaytarıldı"]["mehsul"].value_counts().to_frame("Qaytarılan").assign(Faiz=lambda t: (100 * t["Qaytarılan"] / d["mehsul"].value_counts()).round(1))  # (e)
+print(gelir.round(2), st, cat, qay, sep="\n\n")
+plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "axes.grid.axis": "y", "grid.alpha": .3, "font.size": 11})
+fig, ax = plt.subplots(1, 3, figsize=(17, 4.6)); sira = cat["Şəhər"].tolist()
+ax[0].bar(gelir.index, gelir.values, color="#257de0", width=.55); ax[0].bar_label(ax[0].containers[0], fmt="%.0f"); ax[0].set_title("Şəhər üzrə gəlir (AZN)")
+ax[1].boxplot([d[d["seher"] == s]["catdirilma_gun"] for s in sira], patch_artist=True, boxprops={"facecolor": "#cce3fd"}, medianprops={"color": "#0e3d7e"}); ax[1].set_xticklabels(sira); ax[1].set_title("Şəhər üzrə çatdırılma müddəti (gün)")
+ax[2].scatter(d["mesafe_km"], d["catdirilma_gun"], alpha=.6, color="#257de0"); ax[2].set_title("Məsafə (km) və çatdırılma müddəti (gün)")
+plt.tight_layout(); plt.savefig("qrafikler.png", dpi=150); plt.show()
+r = d["mesafe_km"].corr(d["catdirilma_gun"])
+print(f"Qrafik 1: {gelir.index[0]} {gelir.iloc[0]:.0f} AZN ilə (cəmin {100 * gelir.iloc[0] / gelir.sum():.1f}%-i) ən çox gəlir gətirən şəhərdir.")
+print(f"Qrafik 2: orta müddət {cat.iloc[0, 0]} şəhərində {cat.iloc[0, 2]:.2f} gün, {cat.iloc[-1, 0]} şəhərində {cat.iloc[-1, 2]:.2f} gündür.")
+print(f"Qrafik 3: məsafə ilə müddət arasında {'güclü' if r > .7 else 'orta və ya zəif'} müsbət əlaqə var (r = {r:.2f}).")
+X, y = d[["mesafe_km", "say"]], d["catdirilma_gun"]
+Xt, Xs, yt, ys = train_test_split(X, y, test_size=0.25, random_state=42)
+m = LinearRegression().fit(Xt, yt); p = m.predict(Xs); baza = [yt.mean()] * len(ys)
+mae, r2, mae0, r20 = MAE(ys, p), r2_score(ys, p), MAE(ys, baza), r2_score(ys, baza)
+yuz = m.coef_[0] * 100; u = np.sort(d["mesafe_km"].unique()); i = np.diff(u).argmax(); g1, g2 = u[i], u[i + 1]
+p150 = m.predict(pd.DataFrame({"mesafe_km": [150], "say": [3]}))[0]
+print(f"Model: MAE = {mae:.2f} gün, R² = {r2:.2f} | Baza: MAE = {mae0:.2f} gün, R² = {r20:.2f}")
+print(f"100 km əlavə məsafə orta hesabla {yuz:.2f} gün əlavə edir; verilən boşluğu: {g1}-{g2} km, 150 km üçün proqnoz: {p150:.1f} gün")
+with pd.ExcelWriter("Qrup2_hesabat.xlsx", engine="openpyxl") as w:
+    for ad, t in {"Təmiz məlumat": d.set_index("sifaris_id"), "Şəhər gəliri": gelir.round(2).rename("Gəlir (AZN)").rename_axis("Şəhər"), "Çatdırılma": cat.set_index("Şəhər"), "Statuslar": st, "Qaytarma": qay}.items():
+        t.to_excel(w, sheet_name=ad)
+    pd.DataFrame({"Göstərici": ["MAE (gün)", "R²"], "Model": [mae, r2], "Baza (təlim ortası)": [mae0, r20]}).round(3).to_excel(w, sheet_name="Model", index=False)
+    for ws in w.book.worksheets:
+        ws.freeze_panes = "A2"
+        for c in ws.columns: ws.column_dimensions[c[0].column_letter].width = max(len(str(x.value)) for x in c) + 3
+metn = "\n\n".join([
+    "# Onlayn mağaza sifarişləri: gəlir və çatdırılma hesabatı\n*Qrup 2 · Rəqəmsal Texnologiyalar və Proqramlaşdırma · Qarabağ Universiteti · Payız 2026 · Komanda üzvləri: (adları yazın)*",
+    f"**1. Sual və verilən.** Hansı şəhər ən çox gəlir gətirir, çatdırılma harada gecikir və müddət məsafədən nə qədər asılıdır? Təhlil {len(ham)} sətirlik sifariş tarixçəsinə ({ham['seher'].nunique()} şəhər, {ham['mehsul'].nunique()} məhsul) əsaslanır.",
+    f"**2. Təmizləmə.** {len(ham)} sətirdən {len(d)} sətir qaldı; silinənlər: {sil}. Status yazılışı {ham['status'].nunique()} variantdan {d['status'].nunique()}-ə endirildi. Orijinal CSV dəyişməyib, təmiz nəticə ayrıca fayla yazılıb.",
+    f"**3. Gəlir.** Yalnız çatdırılan sifarişlər üzrə cəmi gəlir {gelir.sum():.2f} AZN-dir. {gelir.index[0]} {gelir.iloc[0]:.2f} AZN ilə (cəmin {100 * gelir.iloc[0] / gelir.sum():.1f}%-i) birincidir, {gelir.index[-1]} {gelir.iloc[-1]:.2f} AZN ilə sonuncudur.",
+    f"**4. Çatdırılma və gecikmə.** Orta müddət {cat.iloc[0, 0]} şəhərində {cat.iloc[0, 2]:.2f}, {cat.iloc[-1, 0]} şəhərində {cat.iloc[-1, 2]:.2f} gündür. 4 gündən uzun çəkən {cat['Gecikmiş sayı'].sum()} sifariş var: {gec}. Məsafə ilə müddət arasında {'güclü' if r > .7 else 'orta və ya zəif'} əlaqə var (r = {r:.2f}).",
+    f"**5. Status və qaytarma.** Sifarişlərin {st.loc['Çatdırıldı', 'Faiz']}%-i çatdırılıb, {st.loc['Ləğv edildi', 'Faiz']}%-i ləğv edilib, {st.loc['Qaytarıldı', 'Faiz']}%-i qaytarılıb (ləğv və qaytarma birlikdə {st.loc[['Ləğv edildi', 'Qaytarıldı'], 'Faiz'].sum():.1f}%). Ən çox qaytarılan məhsul: {qay.index[0]} ({qay.iloc[0, 0]} sifariş, öz sifarişlərinin {qay.iloc[0, 1]}%-i).",
+    f"**6. Model.** Xətti reqressiya (`mesafe_km`, `say`; test 25%, `random_state=42`) testdə MAE = {mae:.2f} gün (baza {mae0:.2f}), R² = {r2:.2f} (baza {r20:.2f}) verir. 100 km əlavə məsafə orta hesabla {yuz:.2f} gün əlavə edir.",
+    f"**7. Məhdudiyyətlər.** (a) Məsafədən başqa səbəblər (yol sıxlığı, hava, kuryer yükü, anbarda hazırlıq, bayram) verilənlərdə yoxdur. (b) Model {d['mesafe_km'].min()}–{d['mesafe_km'].max()} km üçün qurulub, {g1}–{g2} km arası boşdur; 150 km üçün proqnoz ({p150:.1f} gün) yoxlanıla bilmir, ona etibar etmək olmaz. (c) Gəlir yalnız çatdırılanlardan hesablanıb: ləğv və qaytarmalar bütün sifarişlərin gəlirinin {100 * (1 - gelir.sum() / d['gelir'].sum()):.1f}%-ni ({d['gelir'].sum() - gelir.sum():.2f} AZN) hesabdan çıxarır. (d) Test hissəsi cəmi {len(ys)} sətirdir, nəticələr ehtiyatla şərh olunmalıdır.",
+    "*AI istifadəsi: Claude (Anthropic) kod şablonu və mətn qaralaması üçün istifadə olunub; komanda nəticələri yoxlayıb. Mənbələr: Python ilə Məlumatların Təhlili kitabı (Fəsil 6–9, 11–13, 17, 19, 21); pandas sənədləri (pandas.pydata.org/docs); scikit-learn istifadəçi bələdçisi (scikit-learn.org/stable/user_guide.html).*"])
+open("Qrup2_hesabat_metn.md", "w", encoding="utf-8").write(metn)
+print(metn)
